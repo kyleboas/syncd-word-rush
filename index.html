@@ -46,7 +46,7 @@
   <div class="wr-rack" id="rack" aria-label="Your tiles"></div>
   <div class="wr-bar" id="bar"></div>
   <div class="hint" id="hint">Everyone races to use all their tiles in one connected crossword. Use them all and press Draw: everyone takes a new tile.
-    Stuck on a letter? Swap it for three. When the pile runs low, the first to finish presses Done and wins.</div>
+    Stuck on a letter? Tap it and press Dump to trade it for three. When the pile runs low, the first to finish presses Done and wins.</div>
 </main>
 <script src="syncd-game.js"></script>
 <script>
@@ -248,10 +248,13 @@ function render() {
     go.disabled = !ready;
     go.title = done ? 'Finish and win' : 'Everyone takes a new tile';
     go.onclick = finish;
-    var sw = el('button', null, 'Swap');
-    sw.disabled = sel == null || bag.length < 3;
+    var sw = el('button', null, 'Dump');
+    sw.disabled = bag.length < 3;
     sw.title = 'Put the selected tile back for three new ones';
-    sw.onclick = function () { if (sel != null) Syncd.move({ t: 'swap', id: sel }); };
+    sw.onclick = function () {
+      if (sel == null) { setFlash('Tap a tile first, then press Dump'); return render(); }
+      Syncd.move({ t: 'swap', id: sel });
+    };
     var back = el('button', 'ghost', 'Clear board');
     back.onclick = function () { pos = {}; sel = null; save(); render(); };
     var zo = el('button', 'ghost', '−'), zi = el('button', 'ghost', '+');

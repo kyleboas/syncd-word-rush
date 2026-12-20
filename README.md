@@ -6,7 +6,7 @@ Click **Games** in a room and pick it, or paste `https://github.com/kyleboas/syn
 Opened on its own at https://kyleboas.github.io/syncd-word-rush/ it plays solo.
 
 How it plays: everyone takes tiles from one pile of 144 and builds their own connected crossword at the same time.
-Use all your tiles and press **Draw**: everyone takes one more. **Swap** puts a tile back for three new ones. When the
+Use all your tiles and press **Draw**: everyone takes one more. **Dump** trades a tile (tap it first) for three new ones. When the
 pile has fewer tiles than players, the first to use every tile presses **Done** and wins. Drag tiles, tap a tile then a
 square, or click a square and type (click it again or press Space to switch across/down).
 
