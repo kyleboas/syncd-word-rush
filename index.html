@@ -440,5 +440,19 @@ fetch('words.txt').then(function (r) { if (!r.ok) throw new Error(r.status); ret
   });
 }).catch(function () { $('status').textContent = 'Couldn’t load the word list. Reload to try again.'; });
 </script>
+<script src="help.js"></script>
+<script>
+Help.start({
+  id: 'word-rush',
+  title: 'Word Rush',
+  steps: [
+    { text: 'Everyone gets the same number of letter tiles from one shared pile and races to build their own crossword. Nobody takes turns: you all play at once.' },
+    { text: 'Drag tiles onto your board, or tap a tile and then a square. On a keyboard, click a square and type (click it again or press Space to switch between across and down).' },
+    { text: 'Every tile has to join one connected grid, and every row or column of 2 or more letters has to be a real word. Words that aren’t show in red; loose tiles in orange.' },
+    { text: 'Used all your tiles? Press Draw: everyone, you included, takes one more. Stuck with a hard letter? Tap it and press Dump to trade it for three.' },
+    { text: 'When the pile has fewer tiles than there are players, Draw turns into Done. The first to use every tile and press Done wins.' },
+  ],
+});
+</script>
 </body>
 </html>
