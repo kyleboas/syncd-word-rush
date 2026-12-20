@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Word Rush</title>
+<link rel="stylesheet" href="syncd-ui.css">
+<style>
+/* The word grid: a big board you scroll around, letter tiles, and your rack. */
+.app.wr { justify-content: flex-start; }
+.wr-board { position: relative; flex: 1 1 auto; width: 100%; min-height: 160px; overflow: auto; border-radius: var(--radius-lg);
+  background: var(--panel); border: 1px solid var(--line-soft); box-shadow: var(--shadow); outline: none; }
+.wr-board:focus-visible { border-color: var(--blue); }
+.wr-grid { --c: 36px; position: relative; width: calc(var(--n) * var(--c)); height: calc(var(--n) * var(--c)); cursor: cell;
+  background-image: linear-gradient(var(--line-soft) 1px, transparent 1px), linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: var(--c) var(--c); }
+.wr-cursor { position: absolute; width: var(--c); height: var(--c); border-radius: 6px; box-shadow: inset 0 0 0 2px var(--blue); pointer-events: none; }
+.wr-cursor::after { content: ''; position: absolute; border: 5px solid transparent; }
+.wr-cursor.is-right::after { right: -11px; top: calc(50% - 5px); border-left-color: var(--blue); }
+.wr-cursor.is-down::after { bottom: -11px; left: calc(50% - 5px); border-top-color: var(--blue); }
+.wr-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--muted); }
+.tile { --s: var(--c, 40px); position: absolute; width: var(--s); height: var(--s); padding: 2px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.tile > b { display: grid; place-items: center; width: 100%; height: 100%; border-radius: calc(var(--s) * .18);
+  background: linear-gradient(#ffffff, #e6e6ea); color: #1c1c1e; font-size: calc(var(--s) * .56); font-weight: 800; line-height: 1;
+  box-shadow: inset 0 calc(var(--s) * -.07) 0 rgba(0, 0, 0, .16), 0 2px 5px rgba(0, 0, 0, .45); }
+.tile.is-sel > b { box-shadow: 0 0 0 3px var(--blue), 0 2px 5px rgba(0, 0, 0, .45); }
+.tile.is-bad > b { background: linear-gradient(#ffe1df, #ffc4c0); color: #a3170f; }
+.tile.is-loose > b { background: linear-gradient(#fff0d6, #ffd99a); color: #7a4a00; }
+.tile.is-win > b { box-shadow: inset 0 calc(var(--s) * -.07) 0 rgba(0, 0, 0, .16), 0 0 0 2px var(--green); }
+.tile.is-new > b { animation: ui-pop .35s ease-out; box-shadow: 0 0 0 3px var(--yellow), 0 2px 5px rgba(0, 0, 0, .45); }
+.tile.is-lifted { opacity: .25; }
+.tile.is-ghost { position: fixed; z-index: 20; pointer-events: none; transform: translate(-50%, -50%) scale(1.12); }
+.wr-rack { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 4px; width: 100%; min-height: 52px;
+  max-height: 30vh; overflow-y: auto; padding: 6px; border-radius: var(--radius); background: var(--raised); border: 1px solid var(--line-soft); }
+.wr-rack .tile { position: relative; --s: clamp(34px, 8vw, 44px); }
+.wr-rack .wr-empty { align-self: center; color: var(--muted); font-size: 13px; }
+.wr-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+.seats .seat .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body class="game">
+<main class="app wr">
+  <header class="topbar"><div class="brand">Word Rush<span class="meta" id="meta"></span></div><div class="seats" id="seats"></div></header>
+  <div class="status" id="status">Loading words…</div>
+  <div class="wr-board" id="board" tabindex="0" aria-label="Your word grid"><div class="wr-grid" id="grid"></div></div>
+  <div class="wr-rack" id="rack" aria-label="Your tiles"></div>
+  <div class="wr-bar" id="bar"></div>
+  <div class="hint" id="hint">Everyone races to use all their tiles in one connected crossword. Use them all and press Draw: everyone takes a new tile.
+    Stuck on a letter? Swap it for three. When the pile runs low, the first to finish presses Done and wins.</div>
+</main>
+<script src="syncd-game.js"></script>
+<script>
+// Word Rush: everyone builds their own crossword at the same time from a shared pile of 144 letter tiles.
+// Every copy of the game deals from the same shuffled pile (the room's seed), so all that travels between copies is
+// "go", "draw", "swap this tile" and, at the end, the winner's grid. Where you put your tiles stays on your screen.
+var COUNTS = { A: 13, B: 3, C: 3, D: 6, E: 18, F: 3, G: 4, H: 3, I: 12, J: 2, K: 2, L: 5, M: 3, N: 8, O: 11, P: 3, Q: 2, R: 9,
+  S: 6, T: 9, U: 6, V: 3, W: 3, X: 2, Y: 3, Z: 2 };
+var LET = []; Object.keys(COUNTS).forEach(function (k) { for (var i = 0; i < COUNTS[k]; i++) LET.push(k); });
+var N = 60, B64 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_', MAXSEATS = 8;
+var words = null;
+
+// Room and game state: the same on every screen.
+var me = null, inRoom = false, members = [], seats = [], fixed = false, seed = 0;
+var round = 0, phase = 'lobby', players = [], hands = {}, bag = [], rng = null, winner = null, winGrid = null;
+// This screen only: where your tiles sit, the selected tile, the typing cursor.
+var pos = {}, sel = null, cur = { x: N / 2 - 3, y: N / 2, dir: 'right' }, fresh = {}, flash = '', flashTimer = null, note = '', zoom = 36;
+
+function $(id) { return document.getElementById(id); }
+function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function mySeat() {
+  if (!inRoom) return 0;
+  for (var i = 0; i < seats.length; i++) if (seats[i] && seats[i].id === me.id) return i;
+  return -1;
+}
+function playing() { return phase === 'play' && players.indexOf(mySeat()) >= 0; }
+function here(s) { return !inRoom || members.some(function (m) { return m.id === s.id; }); }
+function name(s) { return !inRoom ? 'You' : s === mySeat() ? 'You' : seats[s] ? seats[s].name : 'Player ' + (s + 1); }
+function canDraw() { return bag.length >= players.length; }
+function setFlash(t) { flash = t; clearTimeout(flashTimer); flashTimer = setTimeout(function () { flash = ''; render(); }, 3000); }
+
+// ---- checking a grid: one connected group, and every run of 2+ letters across or down is a word ----
+function check(tiles) {
+  var at = {}, bad = {}, badWords = [], loose = {}, ok = tiles.length > 1;
+  tiles.forEach(function (t) { var k = t.x + ',' + t.y; if (at[k]) ok = false; at[k] = t; });
+  function L(x, y) { var t = at[x + ',' + y]; return t ? t.L : ''; }
+  // Connected: walk from the first tile; anything not reached is loose.
+  if (tiles.length) {
+    var seen = {}, stack = [tiles[0].x + ',' + tiles[0].y];
+    seen[stack[0]] = 1;
+    while (stack.length) {
+      var p = stack.pop().split(','), x = +p[0], y = +p[1];
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(function (d) { var k = (x + d[0]) + ',' + (y + d[1]); if (at[k] && !seen[k]) { seen[k] = 1; stack.push(k); } });
+    }
+    tiles.forEach(function (t) { var k = t.x + ',' + t.y; if (!seen[k]) { loose[k] = 1; ok = false; } });
+  }
+  tiles.forEach(function (t) {
+    [[1, 0], [0, 1]].forEach(function (d) {
+      if (L(t.x - d[0], t.y - d[1]) || !L(t.x + d[0], t.y + d[1])) return;    // not the start of a run
+      var w = '', ks = [], x = t.x, y = t.y;
+      while (L(x, y)) { w += L(x, y); ks.push(x + ',' + y); x += d[0]; y += d[1]; }
+      if (!words.has(w.toLowerCase())) { ok = false; badWords.push(w); ks.forEach(function (k) { bad[k] = 1; }); }
+    });
+  });
+  return { ok: ok, bad: bad, badWords: badWords, loose: loose };
+}
+function myTiles() {
+  return (hands[mySeat()] || []).filter(function (id) { return pos[id]; }).map(function (id) { return { id: id, L: LET[id], x: pos[id][0], y: pos[id][1] }; });
+}
+function rack() { return (hands[mySeat()] || []).filter(function (id) { return !pos[id]; }); }
+// A grid as text for the "done" move: letter, x, y per tile (3 characters), moved to the top left corner.
+function encode(tiles) {
+  var mx = Math.min.apply(null, tiles.map(function (t) { return t.x; })), my = Math.min.apply(null, tiles.map(function (t) { return t.y; }));
+  return tiles.map(function (t) { return t.L + B64[t.x - mx] + B64[t.y - my]; }).join('');
+}
+function decode(s) {
+  if (typeof s !== 'string' || s.length % 3) return null;
+  var out = [];
+  for (var i = 0; i < s.length; i += 3) {
+    var x = B64.indexOf(s[i + 1]), y = B64.indexOf(s[i + 2]);
+    if (!COUNTS[s[i]] || x < 0 || y < 0) return null;
+    out.push({ L: s[i], x: x, y: y });
+  }
+  return out;
+}
+function sameLetters(a, b) { return a.slice().sort().join('') === b.slice().sort().join(''); }
+
+// ---- saving your board, so a reload doesn't scatter it ----
+function key() { return 'word-rush:' + seed + ':' + round; }
+function save() { try { localStorage.setItem(key(), JSON.stringify({ pos: pos, cur: cur })); } catch (e) {} }
+function load() {
+  pos = {}; sel = null;
+  try { var s = JSON.parse(localStorage.getItem(key()) || 'null'); if (s) { pos = s.pos || {}; if (s.cur) cur = s.cur; } } catch (e) {}
+}
+
+// ---- the game, built only from the room's events, in the same order on every screen ----
+function apply(s, d) {
+  var hand = hands[s];
+  if (d.t === 'go') {
+    // Start a round: anyone seated, once nobody is mid-game (or every player has left their seat).
+    var stuck = phase === 'play' && players.every(function (p) { return inRoom && !seats[p]; });
+    if (phase === 'play' && !stuck) return;
+    var seated = [];
+    if (!inRoom) seated = [0]; else for (var i = 0; i < seats.length; i++) if (seats[i]) seated.push(i);
+    if (!seated.length || seated.indexOf(s) < 0) return;
+    round++;
+    rng = mulberry32((seed ^ Math.imul(round, 0x9E3779B1)) >>> 0);
+    bag = LET.map(function (_, i) { return i; });
+    for (var j = bag.length - 1; j > 0; j--) { var k = Math.floor(rng() * (j + 1)), t = bag[j]; bag[j] = bag[k]; bag[k] = t; }
+    players = seated; hands = {};
+    var deal = players.length <= 4 ? 21 : players.length <= 6 ? 15 : 11;
+    players.forEach(function (p) { hands[p] = bag.splice(0, deal); });
+    phase = 'play'; winner = null; winGrid = null; note = ''; fresh = {};
+    load();
+    setFlash('Go!');
+  } else if (phase !== 'play' || !hand) {
+    return;
+  } else if (d.t === 'draw') {
+    // Someone used all their tiles: everyone takes one.
+    if (!canDraw()) return;
+    players.forEach(function (p) { var id = bag.shift(); hands[p].push(id); if (p === mySeat()) fresh[id] = 1; });
+    setFlash(s === mySeat() ? 'Everyone takes a tile' : name(s) + ' used every tile: everyone takes one');
+  } else if (d.t === 'swap') {
+    // One tile back in the pile (somewhere random), three out.
+    var at = hand.indexOf(d.id);
+    if (at < 0 || bag.length < 3) return;
+    hand.splice(at, 1);
+    var got = bag.splice(0, 3);
+    got.forEach(function (id) { hand.push(id); if (s === mySeat()) fresh[id] = 1; });
+    bag.splice(Math.floor(rng() * (bag.length + 1)), 0, d.id);
+    if (s === mySeat()) { delete pos[d.id]; if (sel === d.id) sel = null; save(); }
+  } else if (d.t === 'done') {
+    // The first to finish once the pile is too small for a draw wins, if their grid checks out on every screen.
+    var g = decode(d.g);
+    var mine = s === mySeat();
+    if (canDraw() || !g || !sameLetters(g.map(function (t) { return t.L; }), hand.map(function (id) { return LET[id]; })) || !check(g).ok) {
+      if (mine) note = 'Your tiles changed before Done went through. Place the new ones and try again.';
+      return;
+    }
+    phase = 'over'; winner = s; winGrid = g;
+    Syncd.win('end' + round, s);
+  }
+}
+function onEvent(ev) {
+  if (ev.type === 'seat') {
+    if (ev.seat >= 0 && ev.seat < MAXSEATS) seats[ev.seat] = ev.id ? { id: ev.id, name: ev.name } : null;
+    fixed = !!ev.fixed;
+  } else if (ev.type === 'move') {
+    apply(ev.seat == null ? 0 : ev.seat, ev.data || {});
+  }
+  render();
+}
+
+// ---- drawing ----
+function tileEl(id, L, cls) {
+  var t = el('div', 'tile' + (cls ? ' ' + cls : '')); t.appendChild(el('b', null, L)); t.dataset.id = id; return t;
+}
+function render() {
+  if (!words) return;
+  var mine = mySeat(), me2 = playing(), grid = $('grid');
+  grid.style.setProperty('--n', N); grid.style.setProperty('--c', zoom + 'px');
+  grid.innerHTML = '';
+  var res = me2 ? check(myTiles()) : null;
+  if (me2) {
+    myTiles().forEach(function (t) {
+      var k = t.x + ',' + t.y;
+      var e = tileEl(t.id, t.L, (res.bad[k] ? 'is-bad' : res.loose[k] ? 'is-loose' : '') + (sel === t.id ? ' is-sel' : '') +
+        (fresh[t.id] ? ' is-new' : '') + (drag && drag.id === t.id && drag.moved ? ' is-lifted' : ''));
+      e.style.left = t.x * zoom + 'px'; e.style.top = t.y * zoom + 'px';
+      grid.appendChild(e);
+    });
+    var c = el('div', 'wr-cursor is-' + cur.dir); c.style.left = cur.x * zoom + 'px'; c.style.top = cur.y * zoom + 'px';
+    grid.appendChild(c);
+    if (centered !== 'p' + round) { centered = 'p' + round; centerOn(cur.x + 3, cur.y); }
+  } else if (winGrid) {
+    // The winning grid, in the middle of the board.
+    var w = Math.max.apply(null, winGrid.map(function (t) { return t.x; })), h = Math.max.apply(null, winGrid.map(function (t) { return t.y; }));
+    var ox = Math.floor((N - w) / 2), oy = Math.floor((N - h) / 2);
+    winGrid.forEach(function (t, i) {
+      var e = tileEl('w' + i, t.L, 'is-win'); e.style.left = (t.x + ox) * zoom + 'px'; e.style.top = (t.y + oy) * zoom + 'px'; grid.appendChild(e);
+    });
+    if (centered !== 'w' + round) { centered = 'w' + round; centerOn(ox + w / 2, oy + h / 2); }
+  }
+  var board = $('board'), msg = board.querySelector('.wr-msg');
+  if (msg) msg.remove();
+  if (!me2 && !winGrid) {
+    msg = el('div', 'wr-msg', phase === 'play' ? 'You’re watching. ' + players.length + (players.length === 1 ? ' player is' : ' players are') + ' racing.' :
+      'Grab a seat and press Go. Up to 8 can play.');
+    board.appendChild(msg);
+  }
+
+  // Your rack.
+  var r = $('rack'); r.innerHTML = '';
+  if (me2) {
+    var left = rack();
+    left.forEach(function (id) { r.appendChild(tileEl(id, LET[id], (sel === id ? 'is-sel' : '') + (fresh[id] ? ' is-new' : '') + (drag && drag.id === id && drag.moved ? ' is-lifted' : ''))); });
+    if (!left.length) r.appendChild(el('span', 'wr-empty', 'All your tiles are down. Drag a tile here to take it back.'));
+  }
+  r.hidden = !me2;
+  if (Object.keys(fresh).length) setTimeout(function () { fresh = {}; }, 900);
+
+  // Buttons.
+  var bar = $('bar'); bar.innerHTML = '';
+  var seatedNow = !inRoom || mine >= 0;
+  if (me2) {
+    var done = !canDraw(), ready = !rack().length && res.ok;
+    var go = el('button', 'primary', done ? 'Done!' : 'Draw');
+    go.disabled = !ready;
+    go.title = done ? 'Finish and win' : 'Everyone takes a new tile';
+    go.onclick = finish;
+    var sw = el('button', null, 'Swap');
+    sw.disabled = sel == null || bag.length < 3;
+    sw.title = 'Put the selected tile back for three new ones';
+    sw.onclick = function () { if (sel != null) Syncd.move({ t: 'swap', id: sel }); };
+    var back = el('button', 'ghost', 'Clear board');
+    back.onclick = function () { pos = {}; sel = null; save(); render(); };
+    var zo = el('button', 'ghost', '−'), zi = el('button', 'ghost', '+');
+    zo.title = 'Smaller'; zi.title = 'Bigger';
+    zo.onclick = function () { setZoom(zoom - 6); }; zi.onclick = function () { setZoom(zoom + 6); };
+    [go, sw, back, zo, zi].forEach(function (b) { bar.appendChild(b); });
+  } else if (phase !== 'play' && seatedNow) {
+    var start = el('button', 'primary big', phase === 'over' ? 'Play again' : 'Go!');
+    start.onclick = function () { Syncd.move({ t: 'go' }); };
+    bar.appendChild(start);
+  } else if (phase === 'play' && seatedNow && players.every(function (p) { return !seats[p]; })) {
+    var fresh2 = el('button', 'primary', 'New game');
+    fresh2.onclick = function () { Syncd.move({ t: 'go' }); };
+    bar.appendChild(fresh2);
+  }
+
+  // Seats: everyone at the table with how many tiles they hold.
+  var sb = $('seats'); sb.innerHTML = '';
+  if (inRoom) {
+    for (var i = 0; i < MAXSEATS; i++) {
+      var who = seats[i], inGame = phase !== 'lobby' && players.indexOf(i) >= 0;
+      if (!who && !inGame) continue;
+      var s = el('div', 'seat' + (winner === i ? ' is-turn' : ''));
+      s.appendChild(el('span', 'who' + (who ? '' : ' is-empty'), who ? (who.id === me.id ? 'You' : who.name + (here(who) ? '' : ' (away)')) : 'Left'));
+      if (inGame && hands[i]) s.appendChild(el('span', 'n', hands[i].length));
+      if (!fixed && i === mine) {
+        var l = el('button', 'leave', '×'); l.title = 'Leave seat'; l.setAttribute('aria-label', 'Leave seat');
+        l.onclick = function () { Syncd.stand(); };
+        s.appendChild(l);
+      }
+      sb.appendChild(s);
+    }
+    if (mine < 0 && !fixed) {
+      var j = el('button', 'seat is-open', 'Join');
+      j.onclick = function () { Syncd.sit(MAXSEATS); };
+      sb.appendChild(j);
+    }
+  }
+
+  $('meta').textContent = phase === 'lobby' ? '' : bag.length + ' in the pile';
+  var st = $('status');
+  st.className = 'status' + (phase === 'over' ? ' is-done' : note || (res && res.badWords.length) ? ' is-alert' : '');
+  st.textContent =
+    phase === 'over' ? (winner === mine ? 'You win!' : name(winner) + ' wins!') :
+    phase === 'lobby' ? (!inRoom ? 'Press Go to start' : mine >= 0 ? 'Press Go when everyone has a seat' : 'Join to play, or watch') :
+    !me2 ? (seatedNow ? 'A game is on. You can play the next one.' : 'You’re watching') :
+    note ? note :
+    flash ? flash :
+    res.badWords.length ? 'Not words: ' + res.badWords.slice(0, 4).join(', ') :
+    Object.keys(res.loose).length ? 'Join every tile into one grid' :
+    rack().length ? rack().length + ' to place' + (canDraw() ? '' : '. Last stretch: finish first to win') :
+    canDraw() ? 'Press Draw' : 'Press Done to win';
+}
+var centered = '';
+function centerOn(x, y) {
+  var b = $('board');
+  b.scrollLeft = x * zoom - b.clientWidth / 2; b.scrollTop = y * zoom - b.clientHeight / 2;
+}
+function setZoom(z) {
+  var b = $('board'), cx = (b.scrollLeft + b.clientWidth / 2) / zoom, cy = (b.scrollTop + b.clientHeight / 2) / zoom;
+  zoom = Math.max(24, Math.min(60, z));
+  render();
+  b.scrollLeft = cx * zoom - b.clientWidth / 2; b.scrollTop = cy * zoom - b.clientHeight / 2;
+}
+function finish() {
+  var tiles = myTiles();
+  if (rack().length || !check(tiles).ok) return;
+  note = '';
+  if (canDraw()) Syncd.move({ t: 'draw' });
+  else Syncd.move({ t: 'done', g: encode(tiles) });
+}
+
+// ---- moving tiles: drag them, tap one then tap a square, or click a square and type ----
+var drag = null;
+function cellAt(cx, cy) {
+  var g = $('grid').getBoundingClientRect(), b = $('board').getBoundingClientRect();
+  if (cx < b.left || cx > b.right || cy < b.top || cy > b.bottom) return null;
+  var x = Math.floor((cx - g.left) / zoom), y = Math.floor((cy - g.top) / zoom);
+  return x >= 0 && y >= 0 && x < N && y < N ? [x, y] : null;
+}
+function occupant(x, y) {
+  var h = hands[mySeat()] || [];
+  for (var i = 0; i < h.length; i++) if (pos[h[i]] && pos[h[i]][0] === x && pos[h[i]][1] === y) return h[i];
+  return null;
+}
+function put(id, c) {
+  // Onto a square; a tile already there swaps to where this one came from (or back to the rack).
+  var other = occupant(c[0], c[1]);
+  if (other === id) return;
+  if (other != null) { if (pos[id]) pos[other] = pos[id]; else delete pos[other]; }
+  pos[id] = [c[0], c[1]];
+}
+document.addEventListener('pointerdown', function (e) {
+  var t = e.target.closest && e.target.closest('.tile');
+  if (!t || !playing() || t.classList.contains('is-ghost') || t.classList.contains('is-win')) return;
+  e.preventDefault();
+  drag = { id: +t.dataset.id, x: e.clientX, y: e.clientY, moved: false, ghost: null };
+});
+window.addEventListener('pointermove', function (e) {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) {
+    drag.moved = true;
+    drag.ghost = tileEl(drag.id, LET[drag.id], 'is-ghost');
+    drag.ghost.style.setProperty('--s', Math.max(zoom, 36) + 'px');
+    document.body.appendChild(drag.ghost);
+    render();
+  }
+  if (drag.ghost) { drag.ghost.style.left = e.clientX + 'px'; drag.ghost.style.top = e.clientY + 'px'; }
+});
+window.addEventListener('pointerup', function (e) {
+  if (!drag) return;
+  var d = drag; drag = null;
+  if (d.ghost) d.ghost.remove();
+  if (!playing() || (hands[mySeat()] || []).indexOf(d.id) < 0) return render();
+  if (!d.moved) { sel = sel === d.id ? null : d.id; if (pos[d.id]) cur = { x: pos[d.id][0], y: pos[d.id][1], dir: cur.dir }; return render(); }
+  var c = cellAt(e.clientX, e.clientY), rk = $('rack').getBoundingClientRect();
+  if (c) put(d.id, c);
+  else if (e.clientX >= rk.left && e.clientX <= rk.right && e.clientY >= rk.top && e.clientY <= rk.bottom) delete pos[d.id];
+  sel = null; save(); render();
+});
+window.addEventListener('pointercancel', function () { if (drag && drag.ghost) drag.ghost.remove(); drag = null; render(); });
+$('grid').addEventListener('click', function (e) {
+  if (!playing() || e.target.closest('.tile')) return;
+  var c = cellAt(e.clientX, e.clientY);
+  if (!c) return;
+  if (sel != null) { put(sel, c); sel = null; save(); }
+  else if (cur.x === c[0] && cur.y === c[1]) cur.dir = cur.dir === 'right' ? 'down' : 'right';
+  else cur = { x: c[0], y: c[1], dir: cur.dir };
+  $('board').focus({ preventScroll: true });
+  render();
+});
+// A selected tile on the board goes back to the rack when you tap the rack.
+$('rack').addEventListener('click', function (e) {
+  if (!playing() || e.target.closest('.tile') || sel == null || !pos[sel]) return;
+  delete pos[sel]; sel = null; save(); render();
+});
+document.addEventListener('keydown', function (e) {
+  if (!playing() || e.metaKey || e.ctrlKey || e.altKey) return;
+  var k = e.key, dx = cur.dir === 'right' ? 1 : 0, dy = 1 - dx;
+  function step(n) { cur.x = Math.max(0, Math.min(N - 1, cur.x + dx * n)); cur.y = Math.max(0, Math.min(N - 1, cur.y + dy * n)); }
+  if (/^[a-z]$/i.test(k)) {
+    var L = k.toUpperCase(), there = occupant(cur.x, cur.y);
+    if (there != null && LET[there] === L) { step(1); }
+    else {
+      var pick = rack().filter(function (id) { return LET[id] === L; })[0];
+      if (pick == null) { setFlash('No ' + L + ' left in your tiles'); return render(); }
+      if (there != null) delete pos[there];
+      pos[pick] = [cur.x, cur.y]; step(1);
+    }
+  } else if (k === 'Backspace') {
+    var here0 = occupant(cur.x, cur.y);
+    if (here0 == null) { step(-1); here0 = occupant(cur.x, cur.y); }
+    if (here0 != null) delete pos[here0];
+  } else if (k === 'Delete') { var o = occupant(cur.x, cur.y); if (o != null) delete pos[o]; }
+  else if (k === 'ArrowLeft') { cur.x = Math.max(0, cur.x - 1); cur.dir = 'right'; }
+  else if (k === 'ArrowRight') { cur.x = Math.min(N - 1, cur.x + 1); cur.dir = 'right'; }
+  else if (k === 'ArrowUp') { cur.y = Math.max(0, cur.y - 1); cur.dir = 'down'; }
+  else if (k === 'ArrowDown') { cur.y = Math.min(N - 1, cur.y + 1); cur.dir = 'down'; }
+  else if (k === ' ') { cur.dir = cur.dir === 'right' ? 'down' : 'right'; }
+  else if (k === 'Enter') { finish(); }
+  else if (k === 'Escape') { sel = null; }
+  else return;
+  e.preventDefault(); save(); render();
+  // Keep the cursor in view.
+  var b = $('board'), px = cur.x * zoom, py = cur.y * zoom;
+  if (px < b.scrollLeft || px + zoom > b.scrollLeft + b.clientWidth) b.scrollLeft = px - b.clientWidth / 2;
+  if (py < b.scrollTop || py + zoom > b.scrollTop + b.clientHeight) b.scrollTop = py - b.clientHeight / 2;
+});
+
+// ---- start: load the word list first, so every screen checks grids the same way ----
+fetch('words.txt').then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); }).then(function (text) {
+  words = new Set(text.split(/\r?\n/));
+  seats = []; for (var i = 0; i < MAXSEATS; i++) seats.push(null);
+  Syncd.start({
+    onInit: function (info) {
+      me = info.you; inRoom = info.inRoom; members = info.members; seed = info.seed;
+      info.events.forEach(onEvent);
+      render();
+      centerOn(N / 2, N / 2);
+    },
+    onEvent: onEvent,
+    onMembers: function (list) { members = list; render(); },
+  });
+}).catch(function () { $('status').textContent = 'Couldn’t load the word list. Reload to try again.'; });
+</script>
+</body>
+</html>
