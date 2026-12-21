@@ -36,6 +36,14 @@
 .wr-rack .wr-empty { align-self: center; color: var(--muted); font-size: 13px; }
 .wr-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: 100%; }
 .seats .seat .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* Phones: board, tiles and buttons all fit the room's frame (the chat sits under it). Smaller rack tiles, and the
+   board (which you scroll around anyway) takes whatever height is left. */
+@media (max-width: 520px) {
+  .wr-board { min-height: 72px; }
+  .wr-rack { gap: 3px; padding: 4px; min-height: 40px; }
+  .wr-rack .tile { --s: clamp(28px, 7.6vw, 36px); }
+  .wr-bar { gap: 6px; }
+}
 </style>
 </head>
 <body class="game">
