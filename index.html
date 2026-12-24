@@ -18,7 +18,7 @@
 .wr-cursor::after { content: ''; position: absolute; border: 5px solid transparent; }
 .wr-cursor.is-right::after { right: -11px; top: calc(50% - 5px); border-left-color: var(--blue); }
 .wr-cursor.is-down::after { bottom: -11px; left: calc(50% - 5px); border-top-color: var(--blue); }
-.wr-msg { position: absolute; inset: 0; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--muted); }
+.wr-msg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--muted); }
 .tile { --s: var(--c, 40px); position: absolute; width: var(--s); height: var(--s); padding: 2px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
 .tile > b { display: grid; place-items: center; width: 100%; height: 100%; border-radius: calc(var(--s) * .18);
   background: linear-gradient(#ffffff, #e6e6ea); color: #1c1c1e; font-size: calc(var(--s) * .56); font-weight: 800; line-height: 1;
@@ -36,13 +36,14 @@
 .wr-rack .wr-empty { align-self: center; color: var(--muted); font-size: 13px; }
 .wr-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: 100%; }
 .seats .seat .n { color: var(--muted); font-variant-numeric: tabular-nums; }
-/* The room's TV: everyone's board side by side, each shrunk to fit its box. */
+/* The room's TV: everyone's board side by side, each shrunk to fit its box. Old TV browsers don't know
+   inset, clamp() or min(), so none of those here. */
 .on-tv .wr .hint { display: none; }
-.on-tv .app.wr { max-width: none; }
+.on-tv .app.wr { max-width: none; padding: 24px 28px; }
 .on-tv .wr-one .top { font-size: 20px; }
 .wr-board.is-all { overflow: hidden; }
 .is-all .wr-grid { display: none; }
-.wr-all { position: absolute; inset: 0; display: grid; gap: 12px; padding: 12px; }
+.wr-all { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: grid; gap: 12px; padding: 12px; }
 .wr-one { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--radius); background: var(--raised); border: 1px solid var(--line-soft); }
 .wr-one .top { display: flex; justify-content: space-between; gap: 10px; padding: 8px 14px; font-weight: 600; }
 .wr-one .top .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
