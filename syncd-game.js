@@ -24,6 +24,8 @@
 //   Syncd.move(data)   only someone in a seat can move. Everyone gets { type: 'move', seat, data } in the
 //                      same order; your game decides whose turn it is and ignores moves that aren't allowed.
 //                      Alone (no Syncd around), moves come back with seat: null (one person plays every side).
+//   Syncd.show(data)   your own board as it looks now, for the room's TV (any JSON up to 500 characters; the
+//                      latest replaces the one before). Only TVs get it, as { type: 'show', seat, data }.
 //   Syncd.win(id, seat)  the game is over: seat (or its team) won, null for a draw. Every copy calls it with
 //                      the same id; it goes in the chat, on the leaderboard, and moves a tournament on.
 //   Hidden hands, for games where other people mustn't see your screen (cards):
@@ -35,7 +37,7 @@
 //   Syncd.screen       'tv' or 'own' (after onInit). Every copy still knows every hand (they all run the same
 //                      game), so this keeps eyes off a hand; it doesn't stop someone who digs into the page.
 (function () {
-  var h = {}, inRoom = false, started = false, solo = null, screen = 'own', KEY = 'syncd.hide', toggles = [];
+  var h = {}, inRoom = false, started = false, solo = null, screen = 'own', KEY = 'syncd.hide', toggles = [], showing = null, showTimer = null;
   function send(m) { window.parent.postMessage(m, '*'); }
   function begin(info) {
     if (started) return;
@@ -116,6 +118,11 @@
     sit: function (seats, opt) { opt = opt || {}; if (inRoom) send({ syncd: 'sit', seats: seats, teams: opt.teams, seat: opt.seat }); },
     win: function (id, seat) { if (inRoom) send({ syncd: 'win', id: id, seat: seat == null ? null : seat }); },
     stand: function () { if (inRoom) send({ syncd: 'stand' }); },
+    show: function (data) {
+      // At most a few a second: the latest one wins.
+      showing = data;
+      if (inRoom && !showTimer) showTimer = setTimeout(function () { showTimer = null; send({ syncd: 'show', data: showing }); }, 300);
+    },
     move: function (data) {
       if (inRoom) send({ syncd: 'move', data: data });
       else setTimeout(function () { if (h.onEvent) h.onEvent({ type: 'move', seat: null, data: data }); }, 0);

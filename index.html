@@ -36,6 +36,19 @@
 .wr-rack .wr-empty { align-self: center; color: var(--muted); font-size: 13px; }
 .wr-bar { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; width: 100%; }
 .seats .seat .n { color: var(--muted); font-variant-numeric: tabular-nums; }
+/* The room's TV: everyone's board side by side, each shrunk to fit its box. */
+.on-tv .wr .hint { display: none; }
+.on-tv .app.wr { max-width: none; }
+.on-tv .wr-one .top { font-size: 20px; }
+.wr-board.is-all { overflow: hidden; }
+.is-all .wr-grid { display: none; }
+.wr-all { position: absolute; inset: 0; display: grid; gap: 12px; padding: 12px; }
+.wr-one { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-radius: var(--radius); background: var(--raised); border: 1px solid var(--line-soft); }
+.wr-one .top { display: flex; justify-content: space-between; gap: 10px; padding: 8px 14px; font-weight: 600; }
+.wr-one .top .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wr-one .top .n { flex: none; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.wr-one .area { position: relative; flex: 1; min-height: 0; margin: 0 10px 10px; }
+.wr-one .tile { padding: 1px; cursor: default; }
 /* Phones: board, tiles and buttons all fit the room's frame (the chat sits under it). Smaller rack tiles, and the
    board (which you scroll around anyway) takes whatever height is left. */
 @media (max-width: 520px) {
@@ -60,7 +73,8 @@
 <script>
 // Word Rush: everyone builds their own crossword at the same time from a shared pile of 144 letter tiles.
 // Every copy of the game deals from the same shuffled pile (the room's seed), so all that travels between copies is
-// "go", "draw", "swap this tile" and, at the end, the winner's grid. Where you put your tiles stays on your screen.
+// "go", "draw", "swap this tile" and, at the end, the winner's grid. Where you put your tiles stays
+// on your screen, except that the room's TV shows everyone's board (Syncd.show).
 var COUNTS = { A: 13, B: 3, C: 3, D: 6, E: 18, F: 3, G: 4, H: 3, I: 12, J: 2, K: 2, L: 5, M: 3, N: 8, O: 11, P: 3, Q: 2, R: 9,
   S: 6, T: 9, U: 6, V: 3, W: 3, X: 2, Y: 3, Z: 2 };
 var LET = []; Object.keys(COUNTS).forEach(function (k) { for (var i = 0; i < COUNTS[k]; i++) LET.push(k); });
@@ -72,6 +86,8 @@ var me = null, inRoom = false, members = [], seats = [], fixed = false, seed = 0
 var round = 0, phase = 'lobby', players = [], hands = {}, bag = [], rng = null, winner = null, winGrid = null;
 // This screen only: where your tiles sit, the selected tile, the typing cursor.
 var pos = {}, sel = null, cur = { x: N / 2 - 3, y: N / 2, dir: 'right' }, fresh = {}, flash = '', flashTimer = null, note = '', zoom = 36;
+// boards: on the room's TV, each player's board as they last showed it: seat -> { r: round, g: grid }.
+var boards = {}, shown = '';
 
 function $(id) { return document.getElementById(id); }
 function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
@@ -193,8 +209,11 @@ function onEvent(ev) {
   if (ev.type === 'seat') {
     if (ev.seat >= 0 && ev.seat < MAXSEATS) seats[ev.seat] = ev.id ? { id: ev.id, name: ev.name } : null;
     fixed = !!ev.fixed;
+    if (ev.seat === mySeat()) shown = '';    // back in our seat: show the TV our board again
   } else if (ev.type === 'move') {
     apply(ev.seat == null ? 0 : ev.seat, ev.data || {});
+  } else if (ev.type === 'show') {
+    boards[ev.seat] = ev.data || {};
   }
   render();
 }
@@ -203,12 +222,45 @@ function onEvent(ev) {
 function tileEl(id, L, cls) {
   var t = el('div', 'tile' + (cls ? ' ' + cls : '')); t.appendChild(el('b', null, L)); t.dataset.id = id; return t;
 }
+// The room's TV gets our board whenever it changes.
+function showMine() {
+  var now = { r: round, g: encode(myTiles()) }, k = mySeat() + JSON.stringify(now);
+  if (k !== shown) { shown = k; Syncd.show(now); }
+}
+// On the room's TV: every player's board side by side, in as many columns as gives the biggest boxes.
+function drawAll(board) {
+  var all = el('div', 'wr-all'), n = players.length, W = board.clientWidth, H = board.clientHeight, cols = 1, best = 0;
+  for (var c = 1; c <= n; c++) { var side = Math.min(W / c, H / Math.ceil(n / c)); if (side > best) { best = side; cols = c; } }
+  all.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
+  all.style.gridTemplateRows = 'repeat(' + Math.ceil(n / cols) + ', minmax(0, 1fr))';
+  board.appendChild(all);
+  var areas = players.map(function (p) {
+    var b = boards[p], tiles = (b && b.r === round && decode(b.g)) || [];
+    var one = el('div', 'wr-one'), top = el('div', 'top'), area = el('div', 'area'), left = Math.max(0, hands[p].length - tiles.length);
+    top.appendChild(el('span', 'who', name(p)));
+    top.appendChild(el('span', 'n', left ? left + ' to place' : 'All placed'));
+    one.appendChild(top); one.appendChild(area); all.appendChild(one);
+    return { el: area, tiles: tiles };
+  });
+  areas.forEach(function (a) {
+    if (!a.tiles.length) return;
+    var w = 1 + Math.max.apply(null, a.tiles.map(function (t) { return t.x; })), h = 1 + Math.max.apply(null, a.tiles.map(function (t) { return t.y; }));
+    var aw = a.el.clientWidth, ah = a.el.clientHeight, s = Math.min(aw / w, ah / h, 72), res = check(a.tiles);
+    a.tiles.forEach(function (t) {
+      var k = t.x + ',' + t.y, e = tileEl('', t.L, res.bad[k] ? 'is-bad' : res.loose[k] ? 'is-loose' : '');
+      e.style.setProperty('--s', s + 'px');
+      e.style.left = (aw - w * s) / 2 + t.x * s + 'px'; e.style.top = (ah - h * s) / 2 + t.y * s + 'px';
+      a.el.appendChild(e);
+    });
+  });
+}
 function render() {
   if (!words) return;
   var mine = mySeat(), me2 = playing(), grid = $('grid');
   grid.style.setProperty('--n', N); grid.style.setProperty('--c', zoom + 'px');
   grid.innerHTML = '';
-  var res = me2 ? check(myTiles()) : null;
+  var res = me2 ? check(myTiles()) : null, tv = Syncd.screen === 'tv', all = tv && phase === 'play';
+  if (me2) showMine();
   if (me2) {
     myTiles().forEach(function (t) {
       var k = t.x + ',' + t.y;
@@ -231,7 +283,10 @@ function render() {
   }
   var board = $('board'), msg = board.querySelector('.wr-msg');
   if (msg) msg.remove();
-  if (!me2 && !winGrid) {
+  var old = board.querySelector('.wr-all');
+  if (old) old.remove();
+  board.classList.toggle('is-all', all);
+  if (!me2 && !winGrid && !all) {
     msg = el('div', 'wr-msg', phase === 'play' ? 'You’re watching. ' + players.length + (players.length === 1 ? ' player is' : ' players are') + ' racing.' :
       'Grab a seat and press Go. Up to 8 can play.');
     board.appendChild(msg);
@@ -295,7 +350,7 @@ function render() {
       }
       sb.appendChild(s);
     }
-    if (mine < 0 && !fixed) {
+    if (mine < 0 && !fixed && !tv) {
       var j = el('button', 'seat is-open', 'Join');
       j.onclick = function () { Syncd.sit(MAXSEATS); };
       sb.appendChild(j);
@@ -307,7 +362,8 @@ function render() {
   st.className = 'status' + (phase === 'over' ? ' is-done' : note || (res && res.badWords.length) ? ' is-alert' : '');
   st.textContent =
     phase === 'over' ? (winner === mine ? 'You win!' : name(winner) + ' wins!') :
-    phase === 'lobby' ? (!inRoom ? 'Press Go to start' : mine >= 0 ? 'Press Go when everyone has a seat' : 'Join to play, or watch') :
+    phase === 'lobby' ? (!inRoom ? 'Press Go to start' : mine >= 0 ? 'Press Go when everyone has a seat' : tv ? 'Waiting for players' : 'Join to play, or watch') :
+    all ? flash || players.length + (players.length === 1 ? ' player is' : ' players are') + ' racing' :
     !me2 ? (seatedNow ? 'A game is on. You can play the next one.' : 'You’re watching') :
     note ? note :
     flash ? flash :
@@ -315,7 +371,10 @@ function render() {
     Object.keys(res.loose).length ? 'Join every tile into one grid' :
     rack().length ? rack().length + ' to place' + (canDraw() ? '' : '. Last stretch: finish first to win') :
     canDraw() ? 'Press Draw' : 'Press Done to win';
+  if (all) drawAll(board);    // last: the boxes fit the space everything else leaves
 }
+// The TV's boards are sized to fit, so a new window size means drawing them again.
+window.addEventListener('resize', function () { if (Syncd.screen === 'tv') render(); });
 var centered = '';
 function centerOn(x, y) {
   var b = $('board');
