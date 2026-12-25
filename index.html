@@ -8,7 +8,7 @@
 <style>
 /* The word grid: a big board you scroll around, letter tiles, and your rack. */
 .app.wr { justify-content: flex-start; }
-.wr-board { position: relative; flex: 1 1 auto; width: 100%; min-height: 160px; overflow: auto; border-radius: var(--radius-lg);
+.wr-board { position: relative; flex: 1 1 auto; width: 100%; min-height: 160px; overflow: auto; overscroll-behavior: contain; border-radius: var(--radius-lg);
   background: var(--panel); border: 1px solid var(--line-soft); box-shadow: var(--shadow); outline: none; }
 .wr-board:focus-visible { border-color: var(--blue); }
 .wr-grid { --c: 36px; position: relative; width: calc(var(--n) * var(--c)); height: calc(var(--n) * var(--c)); cursor: cell;
@@ -19,7 +19,7 @@
 .wr-cursor.is-right::after { right: -11px; top: calc(50% - 5px); border-left-color: var(--blue); }
 .wr-cursor.is-down::after { bottom: -11px; left: calc(50% - 5px); border-top-color: var(--blue); }
 .wr-msg { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: grid; place-items: center; padding: 20px; text-align: center; color: var(--muted); }
-.tile { --s: var(--c, 40px); position: absolute; width: var(--s); height: var(--s); padding: 2px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.tile { --s: var(--c, 40px); position: absolute; width: var(--s); height: var(--s); padding: 2px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }
 .tile > b { display: grid; place-items: center; width: 100%; height: 100%; border-radius: calc(var(--s) * .18);
   background: linear-gradient(#ffffff, #e6e6ea); color: #1c1c1e; font-size: calc(var(--s) * .56); font-weight: 800; line-height: 1;
   box-shadow: inset 0 calc(var(--s) * -.07) 0 rgba(0, 0, 0, .16), 0 2px 5px rgba(0, 0, 0, .45); }
@@ -30,6 +30,7 @@
 .tile.is-new > b { animation: ui-pop .35s ease-out; box-shadow: 0 0 0 3px var(--yellow), 0 2px 5px rgba(0, 0, 0, .45); }
 .tile.is-lifted { opacity: .25; }
 .tile.is-ghost { position: fixed; z-index: 20; pointer-events: none; transform: translate(-50%, -50%) scale(1.12); }
+.wr-target { position: absolute; width: var(--c); height: var(--c); border-radius: 6px; background: var(--blue); opacity: .45; pointer-events: none; }
 .wr-rack { position: relative; display: flex; flex-wrap: wrap; justify-content: center; align-content: flex-start; gap: 4px; width: 100%; min-height: 52px;
   max-height: 30vh; overflow-y: auto; padding: 6px; border-radius: var(--radius); background: var(--raised); border: 1px solid var(--line-soft); }
 .wr-rack .tile { position: relative; --s: clamp(34px, 8vw, 44px); }
@@ -256,7 +257,8 @@ function drawAll(board) {
   });
 }
 function render() {
-  if (!words) return;
+  // Not during a drag: the tile under the finger has to stay on the page, or some browsers lose the drag. Letting go draws.
+  if (!words || drag) return;
   var mine = mySeat(), me2 = playing(), grid = $('grid');
   grid.style.setProperty('--n', N); grid.style.setProperty('--c', zoom + 'px');
   grid.innerHTML = '';
@@ -266,7 +268,7 @@ function render() {
     myTiles().forEach(function (t) {
       var k = t.x + ',' + t.y;
       var e = tileEl(t.id, t.L, (res.bad[k] ? 'is-bad' : res.loose[k] ? 'is-loose' : '') + (sel === t.id ? ' is-sel' : '') +
-        (fresh[t.id] ? ' is-new' : '') + (drag && drag.id === t.id && drag.moved ? ' is-lifted' : ''));
+        (fresh[t.id] ? ' is-new' : ''));
       e.style.left = t.x * zoom + 'px'; e.style.top = t.y * zoom + 'px';
       grid.appendChild(e);
     });
@@ -297,7 +299,7 @@ function render() {
   var r = $('rack'); r.innerHTML = '';
   if (me2) {
     var left = rack();
-    left.forEach(function (id) { r.appendChild(tileEl(id, LET[id], (sel === id ? 'is-sel' : '') + (fresh[id] ? ' is-new' : '') + (drag && drag.id === id && drag.moved ? ' is-lifted' : ''))); });
+    left.forEach(function (id) { r.appendChild(tileEl(id, LET[id], (sel === id ? 'is-sel' : '') + (fresh[id] ? ' is-new' : ''))); });
     if (!left.length) r.appendChild(el('span', 'wr-empty', 'All your tiles are down. Drag a tile here to take it back.'));
   }
   r.hidden = !me2;
@@ -382,6 +384,7 @@ function centerOn(x, y) {
   b.scrollLeft = x * zoom - b.clientWidth / 2; b.scrollTop = y * zoom - b.clientHeight / 2;
 }
 function setZoom(z) {
+  if (drag) return;
   var b = $('board'), cx = (b.scrollLeft + b.clientWidth / 2) / zoom, cy = (b.scrollTop + b.clientHeight / 2) / zoom;
   zoom = Math.max(24, Math.min(60, z));
   render();
@@ -415,35 +418,85 @@ function put(id, c) {
   if (other != null) { if (pos[id]) pos[other] = pos[id]; else delete pos[other]; }
   pos[id] = [c[0], c[1]];
 }
+function endDrag() {
+  var d = drag; drag = null;
+  if (d && d.ghost) d.ghost.remove();
+  return d;
+}
+// Where the dragged tile's middle is: on the board it keeps its place under the finger, so moving
+// a finger one square moves the tile one square. Tiles from the rack ride just above a finger, so you can see them.
+function dragTo(e) { drag.cx = e.clientX + drag.dx; drag.cy = e.clientY + drag.dy; }
+function drawDrag() {
+  drag.ghost.style.left = drag.cx + 'px'; drag.ghost.style.top = drag.cy + 'px';
+  var c = cellAt(drag.cx, drag.cy);
+  drag.target.style.display = c ? '' : 'none';
+  if (c) { drag.target.style.left = c[0] * zoom + 'px'; drag.target.style.top = c[1] * zoom + 'px'; }
+}
+// Holding a tile near the board's edge scrolls the board that way. A tile coming from the rack has to get
+// past the edge first, or the board would slide away as it arrives.
+function edgeScroll(now) {
+  if (!drag || !drag.moved) return;
+  var b = $('board'), r = b.getBoundingClientRect(), dt = Math.min(50, now - (drag.at || now));
+  drag.at = now;
+  function push(v, lo, hi) {
+    var edge = Math.min(36, (hi - lo) / 5);
+    return v < lo || v > hi ? 0 : v < lo + edge ? (v - lo - edge) / edge : v > hi - edge ? (v - hi + edge) / edge : 0;
+  }
+  var inside = drag.cx >= r.left && drag.cx <= r.right && drag.cy >= r.top && drag.cy <= r.bottom;
+  var px = inside ? push(drag.cx, r.left, r.right) : 0, py = inside ? push(drag.cy, r.top, r.bottom) : 0;
+  if (inside && !px && !py) drag.armed = true;
+  if (drag.armed && (px || py)) {
+    // Whole pixels, and keep what's left over: scroll positions may round down.
+    drag.sx += px * dt * .5; drag.sy += py * dt * .5;
+    var mx = Math.trunc(drag.sx), my = Math.trunc(drag.sy);
+    drag.sx -= mx; drag.sy -= my;
+    b.scrollLeft += mx; b.scrollTop += my;
+    drawDrag();
+  }
+  requestAnimationFrame(edgeScroll);
+}
 document.addEventListener('pointerdown', function (e) {
+  if (drag) {
+    if (!e.isPrimary) return;    // a second finger
+    endDrag(); render();         // a drag that never heard its finger lift
+  }
   var t = e.target.closest && e.target.closest('.tile');
   if (!t || !playing() || t.classList.contains('is-ghost') || t.classList.contains('is-win')) return;
   e.preventDefault();
-  drag = { id: +t.dataset.id, x: e.clientX, y: e.clientY, moved: false, ghost: null };
+  var id = +t.dataset.id, r = t.getBoundingClientRect(), touch = e.pointerType !== 'mouse';
+  drag = { id: id, pid: e.pointerId, tile: t, x: e.clientX, y: e.clientY, slop: touch ? 10 : 6, moved: false, ghost: null,
+    big: touch ? 1.3 : 1, dx: r.left + r.width / 2 - e.clientX, dy: r.top + r.height / 2 - e.clientY, armed: !!pos[id], sx: 0, sy: 0 };
+  if (touch && !pos[id]) { drag.dx = 0; drag.dy = -36; }
 });
 window.addEventListener('pointermove', function (e) {
-  if (!drag) return;
-  if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) {
+  if (!drag || e.pointerId !== drag.pid) return;
+  dragTo(e);
+  if (!drag.moved) {
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) <= drag.slop) return;
     drag.moved = true;
+    drag.tile.classList.add('is-lifted');
     drag.ghost = tileEl(drag.id, LET[drag.id], 'is-ghost');
-    drag.ghost.style.setProperty('--s', Math.max(zoom, 36) + 'px');
+    drag.ghost.style.setProperty('--s', Math.max(zoom, 36) * drag.big + 'px');
     document.body.appendChild(drag.ghost);
-    render();
+    drag.target = el('div', 'wr-target');
+    $('grid').appendChild(drag.target);
+    requestAnimationFrame(edgeScroll);
   }
-  if (drag.ghost) { drag.ghost.style.left = e.clientX + 'px'; drag.ghost.style.top = e.clientY + 'px'; }
+  drawDrag();
 });
 window.addEventListener('pointerup', function (e) {
-  if (!drag) return;
-  var d = drag; drag = null;
-  if (d.ghost) d.ghost.remove();
+  if (!drag || e.pointerId !== drag.pid) return;
+  dragTo(e);
+  var d = endDrag();
   if (!playing() || (hands[mySeat()] || []).indexOf(d.id) < 0) return render();
   if (!d.moved) { sel = sel === d.id ? null : d.id; if (pos[d.id]) cur = { x: pos[d.id][0], y: pos[d.id][1], dir: cur.dir }; return render(); }
-  var c = cellAt(e.clientX, e.clientY), rk = $('rack').getBoundingClientRect();
+  var c = cellAt(d.cx, d.cy), rk = $('rack').getBoundingClientRect();
+  function onRack(x, y) { return x >= rk.left && x <= rk.right && y >= rk.top && y <= rk.bottom; }
   if (c) put(d.id, c);
-  else if (e.clientX >= rk.left && e.clientX <= rk.right && e.clientY >= rk.top && e.clientY <= rk.bottom) delete pos[d.id];
+  else if (onRack(d.cx, d.cy) || onRack(e.clientX, e.clientY)) delete pos[d.id];
   sel = null; save(); render();
 });
-window.addEventListener('pointercancel', function () { if (drag && drag.ghost) drag.ghost.remove(); drag = null; render(); });
+window.addEventListener('pointercancel', function (e) { if (drag && e.pointerId === drag.pid) { endDrag(); render(); } });
 $('grid').addEventListener('click', function (e) {
   if (!playing() || e.target.closest('.tile')) return;
   var c = cellAt(e.clientX, e.clientY);
